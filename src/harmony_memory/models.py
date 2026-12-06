@@ -19,7 +19,7 @@ MemoryKind = Literal[
 EntityScope = Literal["user", "business", "fictional", "household_aggregate"]
 ConsentStatus = Literal["implicit", "explicit_opt_in"]
 MemoryStatus = Literal["active", "superseded", "deleted"]
-OperationAction = Literal["UPSERT", "DELETE", "NONE"]
+OperationAction = Literal["UPSERT", "DELETE", "IGNORE", "NONE"]
 PolicyOutcome = Literal["allow", "reject", "transform"]
 AuditEventType = Literal[
     "upsert",

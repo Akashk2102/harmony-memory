@@ -194,7 +194,7 @@ def evaluate_operation(
                 matched_rule="shared_account_isolation",
             )
 
-    if op.action == "NONE":
+    if op.action in {"NONE", "IGNORE"}:
         return PolicyDecision(outcome="reject", reason="No-op extraction.", matched_rule="noop")
 
     if op.action == "DELETE":
