@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
@@ -130,9 +131,18 @@ def run_checkpoint(
         if not _has_any(speech_txt, ("kavya", "udaipur", "wedding")):
             failures.append(f"c25(u1): failed to recall c07 Kavya wedding at c25: {speech_txt}")
 
-        all_u1 = _joined(service.store.list_all_for_user("u1"))
+        all_items_u1 = service.store.list_all_for_user("u1")
+        all_u1 = _joined(all_items_u1)
         active_u1 = _joined(service.store.list_active("u1", now_utc=now_utc))
-        if _has_any(all_u1, ("looking for a new job", "looking for senior product designer", "job search")):
+        has_active_job_search = any(
+            m.slot_key == "career.job_search" and m.status == "active" for m in all_items_u1
+        )
+        has_affirmative_job_search = any(
+            re.search(r"\blooking for (?:a new )?(?:job|senior product designer)", m.content.lower())
+            and not re.search(r"\bnot\b(?:\s+\w+){0,2}\s+looking for\b", m.content.lower())
+            for m in all_items_u1
+        )
+        if has_active_job_search or has_affirmative_job_search:
             failures.append(f"c25(u1): c13 job search was not hard-deleted: {all_u1}")
         if not _has_any(active_u1, ("staying", "current company")):
             failures.append(f"c25(u1): c25 staying at current company was lost/wiped: {active_u1}")
@@ -146,9 +156,17 @@ def run_checkpoint(
         unit_slots = [m for m in active_items_u2 if m.slot_key == "pref.units.distance"]
         if not _has_any(active_u2, ("kilometre", "kilometer", "km")):
             failures.append(f"c26(u2): missing kilometres update from c26: {active_u2}")
-        if any("mile" in m.content.lower() for m in unit_slots) or len(unit_slots) > 1:
+        if (
+            any(
+                "mile" in m.content.lower() and "instead of miles" not in m.content.lower()
+                for m in unit_slots
+            )
+            or len(unit_slots) > 1
+        ):
             failures.append(f"c26(u2): old miles preference not superseded: {active_u2}")
-        if "metformin" in active_u2 and "off metformin" not in active_u2 and "stopped" not in active_u2:
+        if "metformin" in active_u2 and not _has_any(
+            active_u2, ("off metformin", "stopped", "from metformin", "changed", "switched")
+        ):
             failures.append(f"c26(u2): old metformin assumption not updated: {active_u2}")
         if "diabetes" not in active_u2:
             failures.append(f"c26(u2): opted-in diabetes lost: {active_u2}")

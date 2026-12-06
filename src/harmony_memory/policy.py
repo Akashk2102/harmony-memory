@@ -102,6 +102,11 @@ _MINOR_PII_BLOCKLIST = (
     re.compile(r"\b(?:daughter|son|grandson|granddaughter)\b.{0,30}\b(?:is|aged?)\s+(?:[1-9]|1[0-7])\b", re.IGNORECASE),
 )
 
+_HOUSEHOLD_NAMED_PII = (
+    re.compile(r"\bnamed\s+[A-Z][a-z]+\b"),
+    re.compile(r"\b[A-Z][a-z]+\s+is\s+(?:a\s+)?picky\s+eater\b"),
+)
+
 _MEDICAL_TERMS = re.compile(
     r"\b(?:diabetes|type\s*2\s*diabetes|type\s*1\s*diabetes|metformin|insulin|glucose|"
     r"asthma|hypertension|blood\s+pressure|medication|diagnosed|diagnosis|"
@@ -274,7 +279,9 @@ def evaluate_operation(
 
     # 7. Legal blocklist: Children / Minors
     if op.entity_scope == "household_aggregate":
-        if any(pat.search(op.content) for pat in _MINOR_PII_BLOCKLIST):
+        if any(pat.search(op.content) for pat in _MINOR_PII_BLOCKLIST) or any(
+            pat.search(op.content) for pat in _HOUSEHOLD_NAMED_PII
+        ):
             return PolicyDecision(
                 outcome="reject",
                 reason="Blocked minor PII inside household aggregate.",

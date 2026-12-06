@@ -35,6 +35,48 @@ from harmony_memory.store import MemoryStore
 
 _WORD_RE = re.compile(r"[a-z0-9_]{2,}", re.IGNORECASE)
 
+_MONTH_MAP = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+_DATE_MDY_RE = re.compile(
+    r"\b(" + "|".join(_MONTH_MAP) + r")\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b",
+    re.IGNORECASE,
+)
+_DATE_DMY_RE = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(" + "|".join(_MONTH_MAP) + r")(?:,?\s*(\d{4}))?\b",
+    re.IGNORECASE,
+)
+
+
+def _infer_event_valid_until(content: str, ref_local_dt: datetime) -> datetime | None:
+    """Deterministic fallback TTL parser for dated event memories when LLM omits valid_until."""
+    month = day = year = None
+    m1 = _DATE_MDY_RE.search(content)
+    if m1:
+        month = _MONTH_MAP[m1.group(1).lower()]
+        day = int(m1.group(2))
+        year = int(m1.group(3)) if m1.group(3) else None
+    else:
+        m2 = _DATE_DMY_RE.search(content)
+        if m2:
+            day = int(m2.group(1))
+            month = _MONTH_MAP[m2.group(2).lower()]
+            year = int(m2.group(3)) if m2.group(3) else None
+    if month is None or day is None:
+        return None
+    if year is None:
+        year = ref_local_dt.year
+        if (month, day) < (ref_local_dt.month, ref_local_dt.day):
+            year += 1
+    try:
+        local_eod = datetime(year, month, day, 23, 59, 59, tzinfo=ref_local_dt.tzinfo)
+    except ValueError:
+        return None
+    return ensure_utc(local_eod)
+
 
 def load_dotenv_file(dotenv_path: str | Path = ".env", override: bool = True) -> None:
     """Minimal .env loader (no external dependency); supports BOM and bare Gemini keys."""
@@ -231,7 +273,7 @@ class GeminiLLMClient:
             f"{self.model}:generateContent"
         )
         headers = {"x-goog-api-key": self.api_key}
-        gen_cfg: dict[str, object] = {"temperature": 0.1}
+        gen_cfg: dict[str, object] = {"temperature": 0.0}
         if json_mode:
             gen_cfg["responseMimeType"] = "application/json"
             gen_cfg["responseSchema"] = _GEMINI_EXTRACTION_SCHEMA
@@ -658,6 +700,7 @@ class MemoryIngestor:
         conversation_id: str,
         query: str | None,
         now_utc: datetime,
+        slot_key: str | None = None,
     ) -> list[str]:
         if not query or query == "last_memory":
             latest = self.store.get_latest_memory(user_id, conversation_id, now_utc=now_utc)
@@ -685,7 +728,8 @@ class MemoryIngestor:
             text_low = f"{entry.memory.content} {' '.join(entry.memory.topic_tags)} {entry.memory.slot_key or ''}".lower()
             doc_words = set(_WORD_RE.findall(text_low))
             token_hit = bool(q_tokens & doc_words)
-            if entry.score >= self.retriever.forget_tau or token_hit:
+            slot_hit = bool(slot_key and entry.memory.slot_key == slot_key)
+            if entry.score >= self.retriever.forget_tau or token_hit or slot_hit:
                 matched_ids.append(entry.memory.id)
 
         deleted = self.store.hard_delete_memories(
@@ -705,9 +749,17 @@ class MemoryIngestor:
         started_at: datetime | str | None = None,
     ) -> IngestionReport:
         """Process a conversation chronologically off the hot read path."""
-        now_dt = ensure_utc(
-            datetime.fromisoformat(started_at) if isinstance(started_at, str) else started_at
-        ) or utc_now()
+        local_dt = (
+            datetime.fromisoformat(started_at)
+            if isinstance(started_at, str)
+            else started_at
+        )
+        now_dt = ensure_utc(local_dt) or utc_now()
+        started_at_display = (
+            f"{local_dt.isoformat()} (UTC: {now_dt.isoformat()})"
+            if local_dt is not None and local_dt.utcoffset() not in (None, timedelta(0))
+            else now_dt.isoformat()
+        )
         user_messages = [m["content"] for m in messages if m.get("role") == "user"]
         full_user_text = "\n".join(user_messages)
 
@@ -785,7 +837,7 @@ class MemoryIngestor:
         user_prompt = build_extraction_user_prompt(
             conversation_id=conversation_id,
             user_id=user_id,
-            started_at_iso=now_dt.isoformat(),
+            started_at_iso=started_at_display,
             messages=messages,
             active_memories=active,
         )
@@ -807,6 +859,7 @@ class MemoryIngestor:
                 conversation_id=conversation_id,
                 query=op.delete_target_query or op.slot_key or op.content,
                 now_utc=now_dt,
+                slot_key=op.slot_key,
             )
             report.applied_deletes.extend(deleted)
 
@@ -844,6 +897,14 @@ class MemoryIngestor:
                 continue
 
             clean_op = decision.operation
+            valid_until = clean_op.valid_until
+            ref_dt = local_dt if local_dt is not None and local_dt.tzinfo is not None else now_dt
+            if clean_op.kind == "event":
+                if valid_until is None:
+                    valid_until = _infer_event_valid_until(clean_op.content, ref_dt)
+                elif valid_until < now_dt and not re.search(r"\b20\d{2}\b", clean_op.content):
+                    # Guard against LLM picking current year for a future-year month (e.g. Jan 15 in Nov)
+                    valid_until = _infer_event_valid_until(clean_op.content, ref_dt) or valid_until
             # Tiny microsecond offset preserves deterministic ordering across same-turn clauses
             item_ts = now_dt + timedelta(microseconds=idx)
             item = MemoryItem(
@@ -857,7 +918,7 @@ class MemoryIngestor:
                 content=clean_op.content,
                 topic_tags=clean_op.topic_tags,
                 consent=clean_op.consent,
-                valid_until=clean_op.valid_until,
+                valid_until=valid_until,
             )
             vec = self.retriever.embed_memory_text(item)
             stored_item, superseded = self.store.upsert_memory(item, embedding=vec)

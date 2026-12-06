@@ -188,6 +188,7 @@ class MemoryRetriever:
         expanded = expand_query_tags(query) if use_synonym_expansion else query
         fts_scores = self.store.search_fts(user_id, expanded, limit=max(25, len(candidates)))
         query_vec = self.embedder.encode(expanded)
+        orig_tokens = {w for w in _WORD_RE.findall(query.lower()) if w not in _STOPWORDS}
         query_tokens = {w for w in _WORD_RE.findall(expanded.lower()) if w not in _STOPWORDS}
 
         scored: list[ScoredMemory] = []
@@ -196,12 +197,17 @@ class MemoryRetriever:
 
             # Fallback direct token overlap if FTS5 missed short/partial tokens
             doc_text = f"{item.content} {' '.join(item.topic_tags)}"
-            if lex == 0.0 and query_tokens:
-                doc_tokens = {w for w in _WORD_RE.findall(doc_text.lower()) if w not in _STOPWORDS}
-                if doc_tokens:
-                    overlap = len(query_tokens & doc_tokens)
-                    if overlap > 0:
-                        lex = min(1.0, overlap / max(1, len(query_tokens)))
+            doc_tokens = {w for w in _WORD_RE.findall(doc_text.lower()) if w not in _STOPWORDS}
+            if lex == 0.0 and query_tokens and doc_tokens:
+                overlap = len(query_tokens & doc_tokens)
+                if overlap > 0:
+                    lex = min(1.0, overlap / max(1, len(query_tokens)))
+
+            # Prevent single generic tag collisions (e.g., "status" in a 7-word HTTP query)
+            if lex > 0.0 and len(orig_tokens) >= 4 and doc_tokens:
+                cov_tokens = query_tokens if expanded != query else orig_tokens
+                coverage = len(cov_tokens & doc_tokens) / max(1, len(orig_tokens))
+                lex *= min(1.0, 0.25 + 0.75 * coverage)
 
             if stored_vec is not None and stored_vec.shape == query_vec.shape:
                 doc_vec = stored_vec

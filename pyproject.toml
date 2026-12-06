@@ -35,6 +35,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests", "eval"]
 pythonpath = ["src", "."]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

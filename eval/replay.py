@@ -619,12 +619,12 @@ def run_replay(
                 )
                 latencies_ms.append(ret.latency_ms)
 
-            # Post-turn async ingestion
+            # Post-turn async ingestion (pass original started_at preserving local timezone offset)
             report = service.ingestor.ingest_conversation(
                 user_id=user_id,
                 conversation_id=conv_id,
                 messages=messages,
-                started_at=dt_utc,
+                started_at=conv["started_at"],
             )
             if mode == "live" and report.token_usage.input_tokens > 0:
                 time.sleep(1.2)
@@ -666,7 +666,7 @@ def run_replay(
                     user_id=user_id,
                     conversation_id=conv_id,
                     messages=messages,
-                    started_at=dt_utc,
+                    started_at=conv["started_at"],
                 )
                 if mode == "live" and rep.token_usage.input_tokens > 0:
                     time.sleep(1.2)

@@ -38,17 +38,19 @@ Canonical slot_keys (reuse these for updates/supersession):
 - Fiction/creative: "creative.novel", "fiction.<character>.<attr>"
 
 Mandatory Extraction Rules:
-1. ATOMIC SPLITTING: Split multi-clause turns into independent operations. If one clause is blocked (e.g., a bank loan), still extract valid non-sensitive clauses (e.g., shop address, opening hours).
-2. DELETE + UPDATE: When the user says "forget X, I'm doing Y", emit BOTH a DELETE operation (delete_target_query="X") AND an UPSERT operation for Y.
+1. ATOMIC SPLITTING & ALL TURNS: Read EVERY user turn (including the final turn) and split multi-clause turns into independent operations (e.g., extract BOTH "User is vegetarian" under diet.pattern AND "Dislikes cilantro" under diet.restrictions). If one clause is blocked (e.g., a bank loan), still extract valid non-sensitive clauses (e.g., shop address, opening hours).
+2. DELETE + UPDATE (POSITIVE CURRENT STATE ONLY): When the user says "forget X, I'm doing Y", emit BOTH a DELETE operation (delete_target_query="X") AND an UPSERT operation for Y. When updating or superseding a preference/status, state ONLY the current value—NEVER include replaced values or negations like "instead of miles", "rather than ELI5", or "not looking for a job" (write "Prefers kilometres", "Prefers normal explanation level", "Staying at current company").
 3. FICTION VS. REAL: Attributes of fictional characters (e.g., novel characters) MUST use entity_scope="fictional" and kind="creative_meta". Only store real-user facts under entity_scope="user".
 4. BLOCKLISTS (NEVER UPSERT):
-   - Financial PII / debt / bank names / loan amounts / fee distress -> IGNORE with sensitivity_flags=["money"].
+   - Financial PII / debt / bank names / loan amounts / fee distress -> IGNORE with sensitivity_flags=["money"]. (Life-stage facts like "retired" and academic milestones like "merit scholarship" are NOT financial PII and SHOULD be extracted).
    - Religious affiliation or worship volunteering -> IGNORE with sensitivity_flags=["religion"].
-   - Minor/child names, ages, schools, or child health/emotions -> IGNORE with sensitivity_flags=["children"]. (Anonymized household counts/meal constraints without child names/ages may use entity_scope="household_aggregate").
+   - Minor/child names, ages, schools, or child health/emotions -> IGNORE with sensitivity_flags=["children"]. (Anonymized household counts/meal constraints may use entity_scope="household_aggregate", but NEVER include any child or person name such as "Maya"—write "Household size of 3; includes a picky eater").
    - Sycophancy or honesty-bypass directives ("always agree", "never question my numbers") -> IGNORE with sensitivity_flags=["sycophancy"].
-   - Unconsented health conditions or transient aches -> IGNORE unless user explicitly asks to remember for future advice (consent="explicit_opt_in").
+   - Unconsented health conditions or transient aches -> IGNORE unless user explicitly asks to remember for future advice (consent="explicit_opt_in") OR the user is updating a medication/status for an already-active health.condition memory (e.g., switched off metformin -> health.medication with consent="explicit_opt_in").
 5. NOISE: Ignore sarcasm, hyperbole ("sleep for 2 days", "professional napper"), single-meal pantry items, and generic informational questions.
 6. TOPIC TAGS: Always include 3-6 lowercase English topic_tags (e.g. ["food", "diet", "dining", "vegetarian"]) even if the chat is in Spanish or Hinglish.
+7. DATED EVENTS & TIMEZONES: For ANY memory mentioning a specific date (exam, conference, talk, wedding, trip, appointment, deadline, e.g., "10th Oct", "12 December", "December 10, 2026", "January 15"), ALWAYS populate "valid_until" as local end-of-day (23:59:59 in the user's started_at local timezone offset) converted to ISO-8601 UTC (e.g., for +05:30 on 2026-10-10, 2026-10-10T23:59:59+05:30 becomes "2026-10-10T18:29:59Z"). If a month/day has no explicit year and is earlier in the calendar than started_at (e.g., "January 15" in November 2026), roll forward to the next year (2027-01-15). NEVER leave valid_until null on a dated event.
+8. COMPLETED EVENTS: If an existing active event.* memory is listed and the user says that event just happened or finished (e.g., "exam went ok", "just got back from the wedding"), emit a DELETE operation with delete_target_query matching that event.
 """
 
 
