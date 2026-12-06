@@ -145,6 +145,7 @@ def test_triage_skips_generic_qa_with_zero_tokens() -> None:
 
 
 def test_gemini_adapter_dotenv_and_token_tracking(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
     env_file = tmp_path / ".env"
     env_file.write_text('GEMINI_API_KEY="test_gem_key_123"\n', encoding="utf-8")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
@@ -197,8 +198,9 @@ def test_gemini_adapter_dotenv_and_token_tracking(tmp_path: Path, monkeypatch) -
         def __exit__(self, *_args) -> None:
             return None
 
-        def post(self, url: str, json: dict):
-            assert "test_gem_key_123" in url
+        def post(self, url: str, headers: dict, json: dict):
+            assert headers["x-goog-api-key"] == "test_gem_key_123"
+            assert "generateContent" in url
             assert json["generationConfig"]["responseMimeType"] == "application/json"
             return _FakeResp()
 

@@ -85,7 +85,7 @@ class MemoryStore:
                     user_id UNINDEXED,
                     content,
                     topic_tags,
-                    slot_key,
+                    slot_key UNINDEXED,
                     tokenize='porter unicode61'
                 );
 

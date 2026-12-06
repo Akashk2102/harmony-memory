@@ -171,7 +171,7 @@ class MemoryRetriever:
         self.forget_tau = forget_tau
 
     def embed_memory_text(self, item: MemoryItem) -> np.ndarray:
-        doc = f"{item.content} {' '.join(item.topic_tags)} {item.slot_key or ''}".strip()
+        doc = f"{item.content} {' '.join(item.topic_tags)}".strip()
         return self.embedder.encode(doc)
 
     def _score_candidates(
@@ -195,7 +195,7 @@ class MemoryRetriever:
             lex = fts_scores.get(item.id, 0.0)
 
             # Fallback direct token overlap if FTS5 missed short/partial tokens
-            doc_text = f"{item.content} {' '.join(item.topic_tags)} {item.slot_key or ''}"
+            doc_text = f"{item.content} {' '.join(item.topic_tags)}"
             if lex == 0.0 and query_tokens:
                 doc_tokens = {w for w in _WORD_RE.findall(doc_text.lower()) if w not in _STOPWORDS}
                 if doc_tokens:
@@ -267,7 +267,8 @@ class MemoryRetriever:
         matched_ids: list[str] = []
         for entry in scored:
             item_text = f"{entry.memory.content} {' '.join(entry.memory.topic_tags)} {entry.memory.slot_key or ''}".lower()
-            direct_hit = bool(target_tokens) and any(tok in item_text for tok in target_tokens)
+            item_words = set(_WORD_RE.findall(item_text))
+            direct_hit = bool(target_tokens & item_words)
             if entry.score >= self.forget_tau or direct_hit:
                 matched_ids.append(entry.memory.id)
 

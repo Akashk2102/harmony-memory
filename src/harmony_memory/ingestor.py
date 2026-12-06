@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,26 +30,35 @@ from harmony_memory.policy import (
     should_run_extraction,
 )
 from harmony_memory.prompts import EXTRACTION_SYSTEM_PROMPT, build_extraction_user_prompt
-from harmony_memory.retriever import MemoryRetriever
+from harmony_memory.retriever import _STOPWORDS, MemoryRetriever
 from harmony_memory.store import MemoryStore
 
 _WORD_RE = re.compile(r"[a-z0-9_]{2,}", re.IGNORECASE)
 
 
-def load_dotenv_file(dotenv_path: str | Path = ".env") -> None:
-    """Minimal .env loader (no external dependency); sets only unset env vars."""
+def load_dotenv_file(dotenv_path: str | Path = ".env", override: bool = True) -> None:
+    """Minimal .env loader (no external dependency); supports BOM and bare Gemini keys."""
     path = Path(dotenv_path)
     if not path.is_file():
         return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    lines = [
+        line.strip()
+        for line in path.read_text(encoding="utf-8-sig").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if len(lines) == 1 and "=" not in lines[0]:
+        if override or "GEMINI_API_KEY" not in os.environ:
+            os.environ["GEMINI_API_KEY"] = lines[0].strip('"').strip("'")
+        return
+
+    for line in lines:
+        if "=" not in line:
             continue
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        if key:
-            os.environ.setdefault(key, value)
+        if key and (override or key not in os.environ):
+            os.environ[key] = value
 
 
 class TokenUsage(BaseModel):
@@ -96,13 +106,104 @@ def _estimate_cost(provider: str, input_tokens: int, output_tokens: int) -> floa
     return round((input_tokens * 0.10 + output_tokens * 0.40) / 1_000_000.0, 8)
 
 
+_VALID_KINDS = {
+    "preference",
+    "fact",
+    "event",
+    "medical_opt_in",
+    "business_ops",
+    "creative_meta",
+}
+_VALID_SCOPES = {"user", "business", "fictional", "household_aggregate"}
+
+
+def _normalize_operation_dict(raw: dict) -> dict:
+    """Coerce common LLM enum slips (e.g. putting entity_scope in kind) safely before validation."""
+    item = dict(raw)
+    action = str(item.get("action", "IGNORE")).upper()
+    if action not in {"UPSERT", "DELETE", "IGNORE", "NONE"}:
+        action = "IGNORE"
+    item["action"] = action
+
+    kind = item.get("kind")
+    scope = item.get("entity_scope")
+    if kind == "household_aggregate":
+        item["kind"] = "fact"
+        item.setdefault("entity_scope", "household_aggregate")
+        if scope == "user":
+            item["entity_scope"] = "household_aggregate"
+    elif kind == "fictional":
+        item["kind"] = "creative_meta"
+        item["entity_scope"] = "fictional"
+    elif kind not in _VALID_KINDS:
+        item["kind"] = "fact"
+
+    if item.get("entity_scope") not in _VALID_SCOPES:
+        item["entity_scope"] = "user"
+
+    if isinstance(item.get("valid_until"), str):
+        try:
+            datetime.fromisoformat(item["valid_until"])
+        except ValueError:
+            item["valid_until"] = None
+
+    if item.get("content") is None:
+        item["content"] = ""
+    if item.get("topic_tags") is None:
+        item["topic_tags"] = []
+    if item.get("sensitivity_flags") is None:
+        item["sensitivity_flags"] = []
+    return item
+
+
 def _parse_operations_json(raw_text: str) -> list[MemoryOperation]:
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
     data = json.loads(cleaned)
     items = data.get("operations", []) if isinstance(data, dict) else data
-    return [MemoryOperation.model_validate(item) for item in items]
+    return [MemoryOperation.model_validate(_normalize_operation_dict(item)) for item in items]
+
+
+_GEMINI_EXTRACTION_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "operations": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": {"type": "STRING", "enum": ["UPSERT", "DELETE", "IGNORE"]},
+                    "kind": {
+                        "type": "STRING",
+                        "enum": [
+                            "preference",
+                            "fact",
+                            "event",
+                            "medical_opt_in",
+                            "business_ops",
+                            "creative_meta",
+                        ],
+                    },
+                    "entity_scope": {
+                        "type": "STRING",
+                        "enum": ["user", "business", "fictional", "household_aggregate"],
+                    },
+                    "slot_key": {"type": "STRING", "nullable": True},
+                    "content": {"type": "STRING"},
+                    "topic_tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "valid_until": {"type": "STRING", "nullable": True},
+                    "consent": {"type": "STRING", "enum": ["implicit", "explicit_opt_in"]},
+                    "delete_target_query": {"type": "STRING", "nullable": True},
+                    "sensitivity_flags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "source_quote": {"type": "STRING", "nullable": True},
+                },
+                "required": ["action", "kind", "entity_scope", "content", "topic_tags", "consent"],
+            },
+        }
+    },
+    "required": ["operations"],
+}
 
 
 class GeminiLLMClient:
@@ -116,7 +217,7 @@ class GeminiLLMClient:
     ) -> None:
         load_dotenv_file()
         self.api_key = api_key or os.environ["GEMINI_API_KEY"]
-        self.model = model or os.getenv("HARMONY_GEMINI_MODEL", "gemini-2.5-flash-lite")
+        self.model = model or os.getenv("HARMONY_GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.timeout_s = timeout_s
 
     def _call(
@@ -127,20 +228,42 @@ class GeminiLLMClient:
     ) -> tuple[str, TokenUsage]:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={self.api_key}"
+            f"{self.model}:generateContent"
         )
+        headers = {"x-goog-api-key": self.api_key}
         gen_cfg: dict[str, object] = {"temperature": 0.1}
         if json_mode:
             gen_cfg["responseMimeType"] = "application/json"
+            gen_cfg["responseSchema"] = _GEMINI_EXTRACTION_SCHEMA
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_content}]}],
             "generationConfig": gen_cfg,
         }
+        body: dict = {}
         with httpx.Client(timeout=self.timeout_s) as client:
-            resp = client.post(url, json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+            for attempt in range(5):
+                try:
+                    resp = client.post(url, headers=headers, json=payload)
+                except httpx.TransportError:
+                    if attempt < 4:
+                        time.sleep(2.0 * (attempt + 1))
+                        continue
+                    raise
+                status = getattr(resp, "status_code", 200)
+                if status in {429, 500, 502, 503, 504} and attempt < 4:
+                    retry_after = 0.0
+                    if hasattr(resp, "headers") and "retry-after" in resp.headers:
+                        try:
+                            retry_after = float(resp.headers["retry-after"])
+                        except ValueError:
+                            retry_after = 0.0
+                    delay = max(retry_after, 4.0 * (attempt + 1)) if status == 429 else 1.5 * (attempt + 1)
+                    time.sleep(delay)
+                    continue
+                resp.raise_for_status()
+                body = resp.json()
+                break
 
         text = ""
         candidates = body.get("candidates", [])
@@ -164,7 +287,21 @@ class GeminiLLMClient:
         self, system_prompt: str, user_prompt: str
     ) -> tuple[list[MemoryOperation], TokenUsage]:
         text, usage = self._call(system_prompt, user_prompt, json_mode=True)
-        return _parse_operations_json(text), usage
+        try:
+            return _parse_operations_json(text), usage
+        except json.JSONDecodeError:
+            text2, usage2 = self._call(system_prompt, user_prompt, json_mode=True)
+            combined = TokenUsage(
+                provider=usage2.provider,
+                model=usage2.model,
+                input_tokens=usage.input_tokens + usage2.input_tokens,
+                output_tokens=usage.output_tokens + usage2.output_tokens,
+                estimated_cost_usd=round(usage.estimated_cost_usd + usage2.estimated_cost_usd, 8),
+            )
+            try:
+                return _parse_operations_json(text2), combined
+            except json.JSONDecodeError:
+                return [], combined
 
     def generate_reply(
         self,
@@ -542,11 +679,12 @@ class MemoryIngestor:
             now_utc=now_utc,
             use_synonym_expansion=False,
         )
-        q_tokens = set(_WORD_RE.findall(query.lower()))
+        q_tokens = {w for w in _WORD_RE.findall(query.lower()) if w not in _STOPWORDS}
         matched_ids: list[str] = []
         for entry in scored:
             text_low = f"{entry.memory.content} {' '.join(entry.memory.topic_tags)} {entry.memory.slot_key or ''}".lower()
-            token_hit = bool(q_tokens) and any(t in text_low for t in q_tokens)
+            doc_words = set(_WORD_RE.findall(text_low))
+            token_hit = bool(q_tokens & doc_words)
             if entry.score >= self.retriever.forget_tau or token_hit:
                 matched_ids.append(entry.memory.id)
 
@@ -674,7 +812,18 @@ class MemoryIngestor:
 
         # 4b. Execute each UPSERT atomically; blocking one clause never blocks valid sibling claims
         tombstone_hashes = self.store.get_tombstone_hashes(user_id)
+        has_opted_in_health = any(
+            m.kind == "medical_opt_in" and m.consent == "explicit_opt_in"
+            for m in self.store.list_active(user_id, now_utc=now_dt)
+        )
         for idx, op in enumerate(upsert_ops):
+            if (
+                has_opted_in_health
+                and op.slot_key
+                and op.slot_key.startswith("health.")
+                and op.consent != "explicit_opt_in"
+            ):
+                op = op.model_copy(update={"consent": "explicit_opt_in"})
             decision = evaluate_operation(
                 op,
                 full_user_text,
