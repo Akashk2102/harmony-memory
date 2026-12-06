@@ -1,6 +1,6 @@
-# Harmony Memory
+﻿# Harmony Memory
 
-A low-latency, policy-governed personal memory engine for AI assistants — built for `< 300 ms` zero-LLM hot-path retrieval, `< $0.02/user/month` unit economics, strict compliance & safety guardrails, and immediate cross-device erasure.
+A low-latency, policy-governed personal memory engine for AI assistants â€” built for `< 300 ms` zero-LLM hot-path retrieval, `< $0.02/user/month` unit economics, strict compliance & safety guardrails, and immediate cross-device erasure.
 
 ---
 
@@ -41,15 +41,15 @@ GEMINI_API_KEY=your_gemini_api_key_here
 
 ```text
 User Turn (phone / laptop / API)
-  │
-  ├─► [HOT READ PATH — Zero LLM Calls, < 300 ms]
-  │     1. Sync pre-reply governance: opt-out ("don't save"), shared speaker,
-  │        immediate hard-delete ("forget <topic>" / "forget that"), inspection ("what do you remember?")
-  │     2. Tier-1 Always-On Style Slots ONLY (pref.language, pref.verbosity, pref.format, pref.explanation_level)
-  │     3. Tier-2 Gated Topical Recall (score >= tau): SQLite FTS5 BM25 + query-coverage scaling
-  │        + cosine similarity + multiplicative recency + TTL & fiction filters
-  │
-  └─► [ASYNC WRITE PATH — Post-Turn, Policy-Gated]
+  â”‚
+  â”œâ”€â–º [HOT READ PATH â€” Zero LLM Calls, < 300 ms]
+  â”‚     1. Sync pre-reply governance: opt-out ("don't save"), shared speaker,
+  â”‚        immediate hard-delete ("forget <topic>" / "forget that"), inspection ("what do you remember?")
+  â”‚     2. Tier-1 Always-On Style Slots ONLY (pref.language, pref.verbosity, pref.format, pref.explanation_level)
+  â”‚     3. Tier-2 Gated Topical Recall (score >= tau): SQLite FTS5 BM25 + query-coverage scaling
+  â”‚        + cosine similarity + multiplicative recency + TTL & fiction filters
+  â”‚
+  â””â”€â–º [ASYNC WRITE PATH â€” Post-Turn, Policy-Gated]
         1. Zero-token triage pre-gate (1st-person markers + pronoun-less imperative directives)
         2. Single batched LLM extraction (Gemini / OpenAI / Mock) with local timezone -> UTC valid_until
         3. Deterministic policy.py gate: anti-sycophancy, fiction isolation, legal blocklists
@@ -61,11 +61,11 @@ User Turn (phone / laptop / API)
 
 ## Live Benchmark & Validation Results
 
-Measured on [conversations.jsonl](file:///c:/projects/harmony-memory/data/conversations.jsonl) (`c01`–`c30`) + [unseen_cases.jsonl](file:///c:/projects/harmony-memory/eval/unseen_cases.jsonl) (`12` unseen records across 10 adversarial/generalization scenarios) using `gemini-3.5-flash-lite` + SQLite WAL/FTS5 (`tfidf` embedder mode):
+Measured on [conversations.jsonl](data/conversations.jsonl) (`c01`â€“`c30`) + [unseen_cases.jsonl](eval/unseen_cases.jsonl) (`12` unseen records across 10 adversarial/generalization scenarios) using `gemini-3.5-flash-lite` + SQLite WAL/FTS5 (`tfidf` embedder mode):
 
 | Metric | Observed Measurement | Target / SLA |
 | :--- | :--- | :--- |
-| **Chronological Replay Checkpoints (`--mode live`)** | **16 / 16 passed** (`c01`–`c30` + 12 unseen) | 100% pass |
+| **Chronological Replay Checkpoints (`--mode live`)** | **16 / 16 passed** (`c01`â€“`c30` + 12 unseen) | 100% pass |
 | **Hot-Path Retrieval Latency** | **`p50 = 0.386 ms` / `p95 = 3.431 ms`** | `< 300 ms` |
 | **Live Extraction Token Usage** | **`57,500` input / `9,154` output tokens** (`$0.009412` total replay) | Tracked per call |
 | **Extrapolated Unit Economics (20 convs/user/mo)** | **`$0.00448 / user / month`** (`$4,481.71 / mo` @ 1M users) | `< $0.02 / user / month` |
@@ -77,5 +77,5 @@ Measured on [conversations.jsonl](file:///c:/projects/harmony-memory/data/conver
 ## Known Quirks & V2 Roadmap
 
 - **Slot Granularity (`u4` Spanish proficiency)**: In live extraction, `"I'm intermediate"` (`c10`) was tagged by the LLM under `pref.explanation_level` (`"Intermediate Spanish proficiency level"`) rather than a separate `profile.language_proficiency` / `profile.skill` slot; in V2, add `profile.skill` / `profile.language_proficiency` to the canonical slot list so response-style slots (`STYLE_SLOTS`) stay strictly separated from skill facts.
-- **Deferred Semantic Embeddings (`all-MiniLM-L6-v2`)**: The current benchmark uses zero-dependency `topic_tags` + SQLite FTS5 BM25 + hashed TF-IDF (`3.431 ms` p95). When scaling to larger unstructured memory volumes, enable `[project.optional-dependencies] embeddings` (`sentence-transformers`) at startup (`~20–45 ms` p95 CPU cosine).
+- **Deferred Semantic Embeddings (`all-MiniLM-L6-v2`)**: The current benchmark uses zero-dependency `topic_tags` + SQLite FTS5 BM25 + hashed TF-IDF (`3.431 ms` p95). When scaling to larger unstructured memory volumes, enable `[project.optional-dependencies] embeddings` (`sentence-transformers`) at startup (`~20â€“45 ms` p95 CPU cosine).
 - **Multi-Node Storage**: SQLite WAL + FTS5 handles single-node cross-device sharing via `api.py`; V2 can swap `MemoryStore` behind the same interface for Postgres + `pgvector` + `tsvector`.
